@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.7.0]
+
 ### Added
 
 - **Copy a chat message to a wiki page.** A book button next to each message's copy button puts the message's markdown into a new-page draft and opens it. If a new-page draft is already open, the message is appended, so several messages collect into one page. Nothing is saved until the page is named and saved. The draft is now kept in the view model, so it survives switching tabs; before, an unsaved new page was lost when you switched to another tab, because only the active tab is rendered. A new page has a folder picker next to its title, so a draft can be saved into an existing folder instead of the wiki root.
@@ -53,6 +55,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **RAG retrieval no longer requires a data folder.** It previously checked for a folder before looking for sources, which would have hidden added sources. This also makes auto-indexed wiki pages retrievable in workspaces without a folder, so those workspaces now load the embedder and augment matching turns.
 - **CI targets `macos-26` and fetches the ggml stack.** `mlx-swift` needs Swift 6.3, which `macos-14` could not be relied on to provide. The release zip now ships `libchatfmt.dylib`, so the source build and its cache are gone.
 - **`STACK_VERSION` 0.6.0 -> 0.7.0** (also the `manage.py fetch stack` default). Brings llama.cpp `b11669`. Verified by `make build`, `make test` and `make test-integration`. The stale `thirdparty/.stack-0.6.0` marker is removed.
+- **SwiftPM dependencies updated within their declared ranges.** Notable: mlx-swift 0.31.6 -> 0.33.0, mlx-swift-lm 3.31.4 -> 3.33.0, swift-transformers 1.3.3 -> 1.4.0, swift-huggingface 0.9.0 -> 0.13.0, swift-markdown 0.7.3 -> 0.9.0, GRDB 7.10.0 -> 7.12.1, STTextView 2.3.10 -> 2.4.1, SwiftTerm 1.13.0 -> 1.99.5. SwiftTerm 1.99.x is upstream's stable line ahead of 2.0, chosen over 1.21.0 for its bounds-check hardening; it adds `swift-png` and `rarestype/h`, used only by a trait for non-Apple platforms. Two calls moved off APIs these releases deprecated: the MLX loader's `progressHandler:` (now `progress: .download`) and STTextKitPlus's `location(interactingAt:)` (now `caretLocation`).
+- **`manage.py build stack` defaults match stack 1.0.0:** llama.cpp `b12359`, whisper.cpp `v1.9.5`, stable-diffusion.cpp `master-1094-3bad892`, taken from cyllama's `scripts/versions.toml` at `1.0.0`. They were still at stack 0.2.16. A local build is not identical to the release zip, which also applies cyllama's ggml Metal patches.
+- **SQLiteVec 0.0.14 -> 0.0.16.** Upstream now keeps `sqlite3ext.h` out of `include/` ([#13](https://github.com/jkrukowski/SQLiteVec/pull/13)), so the local move is dropped; the two diff patches apply unchanged. Also brings sqlite-vec 0.1.9 and a fix for decoding columns whose type varies across rows.
 - **`STACK_VERSION` 0.7.0 -> 1.0.0** (also the `manage.py fetch stack` default). Brings llama.cpp `b12359`. stable-diffusion.cpp's `generate_image` now returns one owned `sd_image_generation_result_t`, so `StableDiffusionRunner` frees it with `free_sd_image_generation_result` instead of freeing each pixel buffer and the array. Verified by `make build`, `make test` and `make test-integration`.
 
 ## [0.6.0]

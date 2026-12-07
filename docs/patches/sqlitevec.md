@@ -2,33 +2,17 @@
 
 We vendor [jkrukowski/SQLiteVec](https://github.com/jkrukowski/SQLiteVec) at `thirdparty/SQLiteVec/` because upstream has four issues that either break our build outright or produce silently-wrong behavior at runtime. This doc records each patch, the reason it's needed, and what to re-apply if/when the vendored copy is bumped.
 
-**Upstream version at time of vendoring**: tagged `0.0.14` (cloned from `main` shortly after that tag; no local modifications to the tag itself).
+**Upstream version at time of vendoring**: tagged `0.0.16`.
 
-The vendored copy at `thirdparty/SQLiteVec/` is **not** checked into git (gitignored under `thirdparty/*`). It's reproduced on a fresh checkout by running `make fetch-sqlitevec`, which calls `scripts/fetch_sqlitevec.sh` to clone upstream at `$(SQLITEVEC_TAG)` and apply the patches below — patch 1 inline in the script (a file move), patches 2 and 3 as unified diffs in `scripts/patches/sqlitevec/`. Bumping the tag is the same workflow as `LLAMA_TAG` / `WHISPER_TAG`: edit the value in the `Makefile`, `rm -rf thirdparty/SQLiteVec`, then `make fetch-sqlitevec`. If the patch hunks no longer apply against the new upstream, regenerate them from the corresponding section below.
+The vendored copy at `thirdparty/SQLiteVec/` is **not** checked into git (gitignored under `thirdparty/*`). It's reproduced on a fresh checkout by running `make fetch-sqlitevec`, which calls `scripts/manage.py fetch sqlitevec` to clone upstream at `$(SQLITEVEC_TAG)` and apply the unified diffs in `scripts/patches/sqlitevec/`. To bump the tag: edit the value in the `Makefile` and the `manage.py` default, `rm -rf thirdparty/SQLiteVec`, then `make fetch-sqlitevec`. If the patch hunks no longer apply against the new upstream, regenerate them from the corresponding section below.
 
 If upstream fixes any of these, remove the corresponding patch (and its `.patch` file under `scripts/patches/sqlitevec/`) and update the "Upstream version" line above.
 
 ---
 
-## 1. `sqlite3ext.h` moved out of the public include directory
+## 1. `sqlite3ext.h` moved out of the public include directory (fixed upstream)
 
-**File**: `Sources/CSQLiteVec/sqlite3ext.h` (was `Sources/CSQLiteVec/include/sqlite3ext.h`).
-
-**Why.** Upstream exposes both `sqlite3.h` and `sqlite3ext.h` via the `include/` directory. SwiftPM's auto-generated module map for the `CSQLiteVec` C target makes every `.h` in `include/` publicly visible. That's fine under `swift build`, which compiles each target in isolation, but **xcodebuild** pulls sibling-target public headers into dependent targets' Clang search paths. When the `Infer` target also links `GRDB` (which has its own `GRDBSQLite` shim expecting Apple's system SQLite headers), the Clang module processor finds `sqlite3ext.h` and activates its `sqlite3_db_config → sqlite3_api->db_config` macro redirection inside GRDB's compile unit. `sqlite3_api` isn't in scope there — the compile fails:
-
-```text
-GRDBSQLite/shim.h:15:5: error: use of undeclared identifier 'sqlite3_api'
-  sqlite3_db_config(db, SQLITE_DBCONFIG_DQS_DDL, 0, (void *)0);
-```
-
-**Fix.** Move `sqlite3ext.h` out of `include/` into the sibling source directory. SQLiteVec's own `sqlite-vec.c` still reaches it via `#include "sqlite3ext.h"` (local quoted include resolves next to the `.c` file). It's no longer a public header, so the Clang module map doesn't umbrella it, and GRDB's compile unit only sees Apple's system `sqlite3.h`.
-
-**To re-apply on a bump.**
-
-```sh
-mv thirdparty/SQLiteVec/Sources/CSQLiteVec/include/sqlite3ext.h \
-   thirdparty/SQLiteVec/Sources/CSQLiteVec/sqlite3ext.h
-```
+Upstream fixed this in `0.0.16` ([#13](https://github.com/jkrukowski/SQLiteVec/pull/13)), so the local move is gone. With `sqlite3ext.h` in `include/`, xcodebuild exposed its `sqlite3_db_config -> sqlite3_api->db_config` macro to GRDB's shim, and the build failed with `use of undeclared identifier 'sqlite3_api'`.
 
 ---
 

@@ -283,10 +283,7 @@ def fetch_sqlitevec(inputs: dict[str, object]) -> None:
     scripts/patches/sqlitevec/, install at thirdparty/SQLiteVec.
     Replaces fetch_sqlitevec.sh.
 
-    Patches include:
-      - Move sqlite3ext.h out of the public include dir (an in-line `mv`,
-        not a unified diff, since the path layout itself is the bug).
-      - Two unified diffs applied with `patch -p0`.
+    Patches are unified diffs applied with `patch -p0`.
     """
     tag = str(inputs["tag"])
     repo_url = "https://github.com/jkrukowski/SQLiteVec.git"
@@ -299,13 +296,6 @@ def fetch_sqlitevec(inputs: dict[str, object]) -> None:
         clone_path = tmp / "SQLiteVec"
         run(["git", "clone", "-q", "--depth", "1", "--branch", tag, repo_url, str(clone_path)])
         shutil.rmtree(clone_path / ".git", ignore_errors=True)
-
-        # Patch 1: move sqlite3ext.h out of public include/.
-        # See docs/patches/sqlitevec.md for rationale.
-        print("  patch 1: move sqlite3ext.h out of public include/")
-        (clone_path / "Sources" / "CSQLiteVec" / "include" / "sqlite3ext.h").rename(
-            clone_path / "Sources" / "CSQLiteVec" / "sqlite3ext.h"
-        )
 
         # Patches 2..N: unified diffs applied in lexicographic order.
         # Numeric prefixes (02-, 03-) keep the order explicit.
@@ -326,7 +316,7 @@ def fetch_sqlitevec(inputs: dict[str, object]) -> None:
         print(f"  copying SQLiteVec -> {dest}")
         shutil.copytree(clone_path, dest, symlinks=True)
 
-    n = len(list(patch_dir.glob("*.patch"))) + 1  # +1 for the rename patch
+    n = len(list(patch_dir.glob("*.patch")))
     print(f"  installed SQLiteVec ({tag}, {n} patches applied)")
 
 
@@ -595,7 +585,7 @@ FETCH_TARGETS: dict[str, Target] = {
         name="sqlitevec",
         description="Vendored SQLiteVec + local patches",
         default_inputs={
-            "tag": "0.0.14",
+            "tag": "0.0.16",
             # Patch contents are mixed into the hash so editing any patch
             # under scripts/patches/sqlitevec/ invalidates the cache. The
             # bash marker (Package.swift existence) silently ignored this.
@@ -651,10 +641,10 @@ BUILD_TARGETS: dict[str, Target] = {
         default_inputs={
             # Match build_xcframeworks.DEFAULT_* so a bare `manage.py build
             # stack` and a bare `build_xcframeworks.py` are equivalent.
-            "llama_version": "v0.3.0",
-            "whisper_version": "v1.9.2",
-            "sd_version": "master-816-487de75",
-            "stack_version": "0.2.16",
+            "llama_version": "b12359",
+            "whisper_version": "v1.9.5",
+            "sd_version": "master-1094-3bad892",
+            "stack_version": "1.0.0",
         },
         fetch=build_stack,
         outputs=[

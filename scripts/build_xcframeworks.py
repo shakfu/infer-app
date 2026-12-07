@@ -21,9 +21,10 @@ Consumers add ONE rpath (e.g. @executable_path/../Frameworks) pointing at
 the directory that holds all four .framework bundles as siblings, and all
 inter-framework references resolve.
 
-This script is the local-build counterpart to scripts/fetch_combined_framework.sh
-(which downloads pre-built zips from shakfu/cyllama releases). The two paths
-produce byte-equivalent layouts at default versions; this one lets you pin
+This script is the local-build counterpart to `manage.py fetch stack`
+(which downloads pre-built zips from shakfu/cyllama releases). At default
+versions both use the same upstream tags, but the release also applies
+cyllama's ggml Metal patches, which this script does not. This one lets you pin
 your own llama.cpp / whisper.cpp / stable-diffusion.cpp tags via CLI flags.
 
 Usage:
@@ -52,10 +53,12 @@ from pathlib import Path
 # (LLAMACPP_VERSION / WHISPERCPP_VERSION / SDCPP_VERSION) so a local build
 # and a `make fetch-stack` download are cut against the same upstream.
 # Mirrored in manage.py's build-stack input defaults -- bump both.
-DEFAULT_LLAMA_VERSION = "v0.3.0"
-DEFAULT_WHISPER_VERSION = "v1.9.2"
-DEFAULT_SD_VERSION = "master-816-487de75"
-DEFAULT_STACK_VERSION = "0.2.16"
+# The upstream tags of the released stack (cyllama scripts/versions.toml
+# at the STACK_VERSION tag).
+DEFAULT_LLAMA_VERSION = "b12359"
+DEFAULT_WHISPER_VERSION = "v1.9.5"
+DEFAULT_SD_VERSION = "master-1094-3bad892"
+DEFAULT_STACK_VERSION = "1.0.0"
 
 LLAMA_REPO = "https://github.com/ggml-org/llama.cpp.git"
 WHISPER_REPO = "https://github.com/ggml-org/whisper.cpp.git"
@@ -749,7 +752,7 @@ def package_zip(xcframeworks: list[Path], stack_version: str) -> Path:
     Headers -> Versions/Current/Headers, etc.) — `zipfile`/`shutil.make_archive`
     flatten or duplicate them.
 
-    Output filename matches scripts/fetch_combined_framework.sh's expectation
+    Output filename matches the release zip `manage.py fetch stack` downloads,
     so a built zip drops in for a release zip.
     """
     bundle_name = f"ggml-cpp-stack-xcframework-arm64-{stack_version}"

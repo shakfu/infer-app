@@ -499,7 +499,7 @@ final class WikiTextView: STTextView {
         // hit-test variant that snaps to insertion-point boundaries
         // — exactly what we want for "what character did the user
         // click on".
-        guard let textLocation = textLayoutManager.location(
+        guard let textLocation = textLayoutManager.caretLocation(
             interactingAt: viewPoint,
             inContainerAt: textLayoutManager.documentRange.location
         ) else { return nil }

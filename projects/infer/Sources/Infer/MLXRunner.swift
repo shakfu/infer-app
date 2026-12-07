@@ -70,7 +70,7 @@ actor MLXRunner {
         if let progress {
             loaded = try await #huggingFaceLoadModelContainer(
                 configuration: configuration,
-                progressHandler: progress
+                progress: .download(progress)
             )
         } else {
             loaded = try await #huggingFaceLoadModelContainer(configuration: configuration)
