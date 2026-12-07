@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import InferCore
 
 /// Sort order applied to *pages* within each folder in the sidebar
@@ -319,6 +320,17 @@ extension ChatViewModel {
         activeTab = target
     }
 
+    /// Append `text` to the new-page draft and open it. Repeated calls
+    /// collect several messages into one page.
+    func copyToWikiDraft(_ text: String) {
+        newWikiPageDraft = Self.appendingToDraft(newWikiPageDraft, text)
+        openNewWikiPage()
+    }
+
+    static func appendingToDraft(_ draft: String, _ text: String) -> String {
+        draft.isEmpty ? text : draft + "\n\n" + text
+    }
+
     /// Open (or focus) the terminal tab (SPIKE). Lazily spins up the
     /// backing `TerminalSession` — retained on the VM so the shell
     /// survives tab switches — then appends and activates the single
@@ -343,6 +355,10 @@ extension ChatViewModel {
         if tab == .terminal {
             terminalSession?.terminate()
             terminalSession = nil
+        }
+        if tab == .page(id: Self.newWikiPageSentinel) {
+            newWikiPageDraft = ""
+            newWikiPageFolder = ""
         }
         openTabs.removeAll { $0 == tab }
         if activeTab == tab {
@@ -404,6 +420,13 @@ extension ChatViewModel {
                 }
                 await MainActor.run {
                     guard let self else { return }
+                    // Cleared only once saved, so a failed save keeps the
+                    // draft. The equality check spares the draft when the
+                    // sidebar creates an empty page through the sentinel.
+                    if isFreshSave, self.newWikiPageDraft == content {
+                        self.newWikiPageDraft = ""
+                        self.newWikiPageFolder = ""
+                    }
                     // Rewrite the tab so a fresh-save (new-page
                     // sentinel) or rename keeps the same tab focused
                     // under its new id, instead of leaving a stale
@@ -427,6 +450,19 @@ extension ChatViewModel {
                     self?.toasts.show("Wiki save failed: \(error.localizedDescription)")
                 }
             }
+        }
+    }
+
+    /// Open the active workspace's wiki directory in Finder, creating it
+    /// first: writers create it lazily, so a new workspace has none.
+    func revealWikiInFinder() {
+        guard let workspaceId = activeWorkspaceId else { return }
+        let dir = wiki.wikiDirectory(for: workspaceId)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            NSWorkspace.shared.open(dir)
+        } catch {
+            toasts.show("Could not open wiki folder: \(error.localizedDescription)")
         }
     }
 

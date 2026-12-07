@@ -3,37 +3,22 @@ import AppKit
 import InferCore
 import UniformTypeIdentifiers
 
-/// Payload carried by a sidebar drag — a single wiki page id. The
-/// `.draggable` source is the leaf row; `.dropDestination` targets are
-/// folder rows + a root drop zone, which assemble the new id by
-/// appending the basename to the destination folder (or use the bare
-/// basename for the root case).
-struct WikiPageDragPayload: Codable, Transferable {
-    let pageId: String
+/// Payload carried by a sidebar drag: a page id or a folder path.
+/// One type, not one per kind, because SwiftUI honours only one
+/// `.dropDestination` per view, and folder rows accept both kinds.
+/// The UTI must be declared in Info.plist `UTExportedTypeDeclarations`,
+/// or drags of it never start.
+enum WikiDragPayload: Codable, Transferable {
+    case page(String)
+    case folder(String)
 
     static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: .wikiPageDrag)
-    }
-}
-
-/// Payload for dragging a whole folder. Distinct UTI from
-/// `WikiPageDragPayload` so drop targets can opt into accepting one,
-/// the other, or both — folder rows take both (drop-page nests the
-/// page inside; drop-folder nests the source folder), the trailing
-/// root drop target only takes pages (folder-to-root is "rename to
-/// the basename" — a less common operation; users with that intent
-/// can rename via context menu in Phase 4f).
-struct WikiFolderDragPayload: Codable, Transferable {
-    let folderId: String
-
-    static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: .wikiFolderDrag)
+        CodableRepresentation(contentType: .wikiDrag)
     }
 }
 
 extension UTType {
-    static let wikiPageDrag = UTType(exportedAs: "com.infer.wiki.page.drag")
-    static let wikiFolderDrag = UTType(exportedAs: "com.infer.wiki.folder.drag")
+    static let wikiDrag = UTType(exportedAs: "com.infer.wiki.drag")
 }
 
 /// Left sidebar — per-workspace wiki page list with pin toggles plus a
@@ -156,9 +141,8 @@ struct WikiSidebar: View {
                 Color.clear
                     .frame(height: 24)
                     .contentShape(Rectangle())
-                    .dropDestination(for: WikiPageDragPayload.self) { drops, _ in
+                    .dropDestination(for: WikiDragPayload.self) { drops, _ in
                         moveDroppedPagesToRoot(drops)
-                        return !drops.isEmpty
                     }
             }
         }
@@ -190,13 +174,17 @@ struct WikiSidebar: View {
 
     /// Move every dropped page to the wiki root by stripping its
     /// folder prefix. No-op if the page is already at root.
-    private func moveDroppedPagesToRoot(_ drops: [WikiPageDragPayload]) {
-        for drop in drops {
-            let basename = (drop.pageId as NSString).lastPathComponent
-            if basename != drop.pageId {
-                vm.moveWikiPage(from: drop.pageId, to: basename)
+    /// Pages only: folders dropped here are refused.
+    private func moveDroppedPagesToRoot(_ drops: [WikiDragPayload]) -> Bool {
+        var moved = false
+        for case .page(let pageId) in drops {
+            moved = true
+            let basename = (pageId as NSString).lastPathComponent
+            if basename != pageId {
+                vm.moveWikiPage(from: pageId, to: basename)
             }
         }
+        return moved
     }
 
     /// Obsidian-style centered icon row above the tree — no labels,
@@ -255,6 +243,14 @@ struct WikiSidebar: View {
             }
             .buttonStyle(WikiToolbarButtonStyle())
             .help("Collapse all folders")
+
+            Button { vm.revealWikiInFinder() } label: {
+                Image(systemName: "folder")
+                    .font(Self.toolbarIconFont)
+            }
+            .buttonStyle(WikiToolbarButtonStyle())
+            .help("Show wiki folder in Finder")
+            .accessibilityLabel("Show wiki folder in Finder")
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 8)
@@ -632,15 +628,16 @@ struct WikiFolderRow: View {
             // `open.toggle()` while a press-and-drag still initiates
             // a folder move.
             .simultaneousGesture(TapGesture().onEnded { open.toggle() })
-            .draggable(WikiFolderDragPayload(folderId: folderId))
-            .dropDestination(for: WikiPageDragPayload.self) { drops, _ in
-                handleDrop(drops)
+            .draggable(WikiDragPayload.folder(folderId))
+            .dropDestination(for: WikiDragPayload.self) { drops, _ in
+                for drop in drops {
+                    switch drop {
+                    case .page(let pageId): handlePageDrop(pageId)
+                    case .folder(let path): handleFolderDrop(path)
+                    }
+                }
                 return !drops.isEmpty
             } isTargeted: { dropTargeted = $0 }
-            .dropDestination(for: WikiFolderDragPayload.self) { drops, _ in
-                handleFolderDrop(drops)
-                return !drops.isEmpty
-            } isTargeted: { dropTargeted = dropTargeted || $0 }
             .contextMenu {
                 Button("New page in “\(name)”") { promptingNewPage = true }
                 Button("New folder in “\(name)”") { promptingNewSubfolder = true }
@@ -734,28 +731,22 @@ struct WikiFolderRow: View {
     /// `Folder` would silently flatten the structure, which the user
     /// almost never wants. We treat such drops as no-ops; flattening
     /// requires an explicit drag onto a deeper target.
-    private func handleDrop(_ drops: [WikiPageDragPayload]) {
-        for drop in drops {
-            let basename = (drop.pageId as NSString).lastPathComponent
-            let newId = folderId + "/" + basename
-            // Skip self-drops and skip drops where the source is
-            // already directly under this folder (prevents the
-            // flattening case).
-            if drop.pageId.lowercased() == newId.lowercased() { continue }
-            vm.moveWikiPage(from: drop.pageId, to: newId)
-        }
+    private func handlePageDrop(_ pageId: String) {
+        let basename = (pageId as NSString).lastPathComponent
+        let newId = folderId + "/" + basename
+        // Skip drops where the source is already directly under this
+        // folder (prevents the flattening case).
+        if pageId.lowercased() == newId.lowercased() { return }
+        vm.moveWikiPage(from: pageId, to: newId)
     }
 
     /// Nest a dropped folder under this folder. Cycle / collision
     /// guards live in `WikiStore.moveFolder`; here we just compute
     /// the new path and call the VM. Self-drops are no-ops.
-    private func handleFolderDrop(_ drops: [WikiFolderDragPayload]) {
-        for drop in drops {
-            if drop.folderId.lowercased() == folderId.lowercased() { continue }
-            let basename = (drop.folderId as NSString).lastPathComponent
-            let newPath = folderId + "/" + basename
-            vm.moveWikiFolder(from: drop.folderId, to: newPath)
-        }
+    private func handleFolderDrop(_ path: String) {
+        if path.lowercased() == folderId.lowercased() { return }
+        let basename = (path as NSString).lastPathComponent
+        vm.moveWikiFolder(from: path, to: folderId + "/" + basename)
     }
 }
 
@@ -837,7 +828,7 @@ private struct WikiPageRow: View {
         }
         // Drag the page id; folder rows + the trailing root drop
         // target handle the move via `vm.moveWikiPage`.
-        .draggable(WikiPageDragPayload(pageId: page.id))
+        .draggable(WikiDragPayload.page(page.id))
     }
 
     /// Render the basename only — folder context is conveyed by the

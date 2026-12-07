@@ -165,6 +165,16 @@ struct WikiPageView: View {
             .font(.title3.weight(.semibold))
             .onSubmit { saveIfPossible() }
 
+            if isNew {
+                Picker("Folder", selection: $vm.newWikiPageFolder) {
+                    Text("Wiki root").tag("")
+                    ForEach(vm.wikiFolders, id: \.self) { Text($0).tag($0) }
+                }
+                .labelsHidden()
+                .fixedSize()
+                .help("Folder to save the new page in")
+            }
+
             Spacer()
 
             Text(footerStatus)
@@ -191,7 +201,8 @@ struct WikiPageView: View {
 
     private var editor: some View {
         MarkdownTextView(text: $content, controller: editorController)
-            .onChange(of: content) { _, _ in
+            .onChange(of: content) { _, newValue in
+                if isNew { vm.newWikiPageDraft = newValue }
                 dirty = true
                 scheduleAutoSave()
                 scheduleBacklinksRefresh()
@@ -351,7 +362,8 @@ struct WikiPageView: View {
         // sidebar drag.
         let newId: String
         if isNew {
-            newId = trimmed
+            let folder = vm.newWikiPageFolder
+            newId = folder.isEmpty ? trimmed : folder + "/" + trimmed
         } else if parentPath.isEmpty {
             newId = trimmed
         } else {
@@ -367,6 +379,7 @@ struct WikiPageView: View {
 
     private func loadContent() async {
         if isNew {
+            content = vm.newWikiPageDraft
             loaded = true
             return
         }

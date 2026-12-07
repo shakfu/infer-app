@@ -557,6 +557,12 @@ final class ChatViewModel {
     /// picked a name. New pages get a temp tab whose id is this
     /// sentinel until the first save.
     static let newWikiPageSentinel: String = ""
+    /// Body of the unsaved new-page draft. Held here, not in the page
+    /// view, because only the active tab is rendered: switching to chat
+    /// to copy another message would otherwise discard the draft.
+    var newWikiPageDraft: String = ""
+    /// Folder the new-page draft saves into; empty means the wiki root.
+    var newWikiPageFolder: String = ""
     /// Cached preview of what the next chat turn will inject from the
     /// wiki — page count, dropped count, approximate tokens. Refreshed
     /// alongside `wikiPages` / `wikiPins` in `refreshWiki`. Surfaced in

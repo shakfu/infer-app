@@ -337,6 +337,18 @@ struct MessageRow: View {
                     }
                     .buttonStyle(.plain)
                     .help("Copy message")
+                    Button {
+                        vm.copyToWikiDraft(message.text)
+                    } label: {
+                        Image(systemName: "book")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(SwiftUI.Color.secondary)
+                            .padding(4)
+                            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 4))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Copy to new wiki page (appends if a new page is already open)")
+                    .accessibilityLabel("Copy to wiki")
                 }
                 .transition(.opacity)
             }

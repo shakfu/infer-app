@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Copy a chat message to a wiki page.** A book button next to each message's copy button puts the message's markdown into a new-page draft and opens it. If a new-page draft is already open, the message is appended, so several messages collect into one page. Nothing is saved until the page is named and saved. The draft is now kept in the view model, so it survives switching tabs; before, an unsaved new page was lost when you switched to another tab, because only the active tab is rendered. A new page has a folder picker next to its title, so a draft can be saved into an existing folder instead of the wiki root.
+
+- **View menu toggles for both sidebars.** "Hide/Show Left Sidebar" (Cmd-0) and "Hide/Show Right Sidebar" (Opt-Cmd-0) use the same stored flags as the header buttons. The shortcuts follow Xcode's navigator and inspector keys; the system Toggle Sidebar item appears only with a `NavigationSplitView`, which this layout does not use.
+
+- **Show the wiki folder in Finder.** A folder button in the wiki toolbar opens the active workspace's wiki directory, creating it first if no page has been saved yet.
+
 - **`json.query` tool.** Extracts values from JSON with a JSONPath subset. It takes a `url` as well as the planned inline `json`: with `json` alone, the model must copy a body it already holds into its arguments, which adds context instead of saving it. `url` goes through `http.fetch`, so that tool's allowlist and cap apply. No shipped persona allows it yet.
 
 - **`whisper.transcribe` tool, enabled for the Scratch persona.** Transcribes a sandboxed audio file with the model selected in the Speech sidebar. Files over 30 minutes are refused because the whisper.cpp bridge has no abort hook, so Stop cannot end a run. Streaming partials wait for a bridge change. A tool call never downloads a model. Design: `docs/dev/whisper-ingest-tools.md`.
@@ -20,14 +26,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Dragging a page or folder in the wiki sidebar moves it again.** The drag payload's UTI was never declared in `Info.plist`, so drags did not start. Folder rows also stacked two `.dropDestination` modifiers, and SwiftUI honours only one, so page drops onto folders were ignored even with the UTI declared. Pages and folders now share one payload type with one declared UTI.
+
+- **Stop interrupts local image generation.** It previously only stopped reading the stream, while `generate_image` ran to completion and the runner refused new requests as busy. `requestStop()` now calls `sd_cancel_generation`, added in stack 1.0.0. `generate_image` clears the cancel flag on entry, so the progress callback re-issues the cancel if its task was cancelled before then.
+
+- **Image-model reload and app exit no longer free the SD context under a running generation.** Both called `free_sd_ctx` regardless of `isGenerating`, so `generate_image` could read freed memory. Reload now fails as busy. Shutdown leaves the context allocated and the process exit frees it, because waiting for the cancel to land could exceed the 0.3 s per-step exit timeout.
+
+- **Anthropic replies show thinking, and a reply with no text is an error.** The client kept only `text_delta` events, so a model reasoning before it answered showed "…" with no indicator. A reply that spent all of `max_tokens` on reasoning was saved as an empty message with no error. This happened with `claude-haiku-5-5` and `claude-opus-5-5` on coding prompts, even with Extended thinking off. Thinking now streams into the existing thinking disclosure and live indicator, and a reply with no text throws with its stop reason. Thinking is marked with the think filter's sentinels, not `<think>` tags, so replies that contain the literal tag still display. The runner stores only the visible text, so reasoning is not resent as history. The thinking indicator now also turns off when a stream fails mid-thought, for every backend.
+
+- **Anthropic requests send at least 64,000 `max_tokens`, capped at the model's own limit.** Claude Opus 5.5 and Haiku 5.5 think whenever `thinking` is omitted, and on Opus 5.5 it cannot be turned off. The thinking counts against `max_tokens`, so the previous Max tokens + Thinking budget value (4,608 by default) ran out before coding replies began. The Max tokens slider still limits the visible reply through the net-token cap. The model catalog now records each Anthropic model's `max_tokens` from `/v1/models`, so older models with smaller caps are not sent a value they reject. Anthropic catalog caches from earlier versions are refetched once to pick up the caps.
+
+- **Cloud replies are no longer cut off at the Max tokens slider.** The app stopped the stream once the visible reply reached Max tokens, counted in stream chunks. Cloud chunks hold several tokens, so a reply stopped mid-statement with no indication, about 8,800 characters into a C program at the default 512. Cloud replies now end at the provider's `max_tokens`. Local backends keep the cap.
+
+- **Anthropic models that think by default show their reasoning.** Opus, Sonnet and Haiku from version 5, and Fable and Mythos, now get `thinking: {type: "adaptive", display: "summarized"}`, so their thinking blocks carry text. Without `display`, these models stream thinking blocks with empty text. The models are matched by family and major version, not a list of ids. Older models get no `thinking` field, because adaptive thinking would switch thinking on for them. Any `thinking` field requires `temperature` 1, so these requests send 1 and ignore the Temperature slider; the API rejects other values with a 400. The fallback for models that reject `thinking.type: enabled` also adds `display`.
+
+- **Concurrent first use of the vector store no longer fails with "database is locked".** Callers that reached `VectorStore` while the first was bootstrapping the schema each opened their own connection, and the competing DDL failed. App launch hit this when the index health check raced the first retrieval or ingest. Late callers now wait for the open in flight.
+
+- **The cloud sidebar no longer queries the keychain on every render.** With the key in an environment variable, each render made two failing synchronous `SecItemCopyMatching` calls on the main thread. The key source is now resolved on provider change and when the Set-key sheet closes.
+
 - **`infer-cli --repl` survives a failed turn.** One send error, such as a network failure or provider 5xx, exited the process and lost the conversation. The REPL now reports the error on stderr and reads the next line, with the failed turn excluded from context. It exits 1 at end of input if any turn failed, so scripts still detect the failure.
 
 ### Changed
 
+- **The last cloud model loads at launch.** Previously the cloud backend was restored but needed Load. Configuring sends no request, so it costs nothing until a prompt is sent. It runs only when provider, model and API key are all set; otherwise the picker is restored as before, with no error alert.
 - **Folder scans, wiki saves and the new add action share one ingest path.** Content the workspace already holds now skips embedding. Scans count it as skipped, where they previously counted it as ingested, so a rescan with no changes reports "No new files to ingest". Replacing a source's content now removes the old chunks only after embedding succeeds, so a failed embed keeps the old content searchable.
 - **RAG retrieval no longer requires a data folder.** It previously checked for a folder before looking for sources, which would have hidden added sources. This also makes auto-indexed wiki pages retrievable in workspaces without a folder, so those workspaces now load the embedder and augment matching turns.
 - **CI targets `macos-26` and fetches the ggml stack.** `mlx-swift` needs Swift 6.3, which `macos-14` could not be relied on to provide. The release zip now ships `libchatfmt.dylib`, so the source build and its cache are gone.
 - **`STACK_VERSION` 0.6.0 -> 0.7.0** (also the `manage.py fetch stack` default). Brings llama.cpp `b11669`. Verified by `make build`, `make test` and `make test-integration`. The stale `thirdparty/.stack-0.6.0` marker is removed.
+- **`STACK_VERSION` 0.7.0 -> 1.0.0** (also the `manage.py fetch stack` default). Brings llama.cpp `b12359`. stable-diffusion.cpp's `generate_image` now returns one owned `sd_image_generation_result_t`, so `StableDiffusionRunner` frees it with `free_sd_image_generation_result` instead of freeing each pixel buffer and the array. Verified by `make build`, `make test` and `make test-integration`.
 
 ## [0.6.0]
 

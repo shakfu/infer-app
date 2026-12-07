@@ -15,9 +15,14 @@ private final class StubCloudClient: CloudClient, @unchecked Sendable {
     /// Locked because tests inspect from outside the actor.
     private let lock = NSLock()
     private var _captured: [CloudChatMessage] = []
+    private var _capturedParams: CloudGenerationParams?
     var captured: [CloudChatMessage] {
         lock.lock(); defer { lock.unlock() }
         return _captured
+    }
+    var capturedParams: CloudGenerationParams? {
+        lock.lock(); defer { lock.unlock() }
+        return _capturedParams
     }
 
     init(_ outcome: Outcome) { self.outcome = outcome }
@@ -29,6 +34,7 @@ private final class StubCloudClient: CloudClient, @unchecked Sendable {
     ) -> AsyncThrowingStream<String, Error> {
         lock.lock()
         _captured = messages
+        _capturedParams = params
         lock.unlock()
         let outcome = self.outcome
         return AsyncThrowingStream { continuation in
@@ -87,6 +93,47 @@ final class CloudRunnerTests: XCTestCase {
         XCTAssertEqual(transcript[1].content, "hi")
         XCTAssertEqual(transcript[2].role, .assistant)
         XCTAssertEqual(transcript[2].content, "Hello, world")
+    }
+
+    /// Reasoning streamed between think sentinels reaches the consumer but
+    /// is not stored, so it is never resent as assistant history.
+    func testCommittedAssistantTurnExcludesThinking() async throws {
+        let open = ThinkBlockStreamFilter.openSentinel
+        let close = ThinkBlockStreamFilter.closeSentinel
+        let stub = StubCloudClient(.complete(deltas: [open, "reasoning", close, "answer"]))
+        let runner = makeRunner(stub)
+        try await configure(runner)
+
+        for try await _ in await runner.sendUserMessage("hi") {}
+
+        let transcript = await runner.transcriptSnapshot()
+        XCTAssertEqual(transcript.last?.role, .assistant)
+        XCTAssertEqual(transcript.last?.content, "answer")
+    }
+
+    /// Anthropic models think by default and thinking counts against
+    /// `max_tokens`, so the caller's small cap is raised to the floor,
+    /// bounded by the model's own limit. Other providers keep the cap.
+    func testAnthropicMaxTokensRaisedToFloorWithinModelLimit() async throws {
+        func sentMaxTokens(provider: CloudProvider, limit: Int?) async throws -> Int? {
+            let stub = StubCloudClient(.complete(deltas: ["ok"]))
+            let runner = CloudRunner(clientFactory: { _, _ in stub }, outputLimit: { _, _ in limit })
+            try await runner.configure(
+                provider: provider, model: "m", apiKey: "k", systemPrompt: nil,
+                params: CloudGenerationParams()
+            )
+            for try await _ in await runner.sendUserMessage("hi", maxTokens: 4608) {}
+            return stub.capturedParams?.maxTokens
+        }
+        let floor = CloudRunner.anthropicMaxTokensFloor
+        let unknown = try await sentMaxTokens(provider: .anthropic, limit: nil)
+        XCTAssertEqual(unknown, floor)
+        let small = try await sentMaxTokens(provider: .anthropic, limit: 8192)
+        XCTAssertEqual(small, 8192)
+        let large = try await sentMaxTokens(provider: .anthropic, limit: 128_000)
+        XCTAssertEqual(large, floor)
+        let openai = try await sentMaxTokens(provider: .openai, limit: 128_000)
+        XCTAssertEqual(openai, 4608)
     }
 
     func testRefusesSendWhenNotConfigured() async {

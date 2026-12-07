@@ -22,6 +22,8 @@ public enum CloudError: Error, LocalizedError, Equatable {
     case http(status: Int, body: String)
     case decodingFailed(String)
     case cancelled
+    /// The stream ended without any reply text. `maxTokens` is the cap sent.
+    case emptyReply(stopReason: String?, maxTokens: Int)
 
     public var errorDescription: String? {
         switch self {
@@ -39,6 +41,11 @@ public enum CloudError: Error, LocalizedError, Equatable {
             return "HTTP \(s): \(trimmed)"
         case .decodingFailed(let d): return "Decode error: \(d)"
         case .cancelled: return "Cancelled"
+        case .emptyReply(let reason, let maxTokens):
+            if reason == "max_tokens" {
+                return "The model used all \(maxTokens) output tokens before replying, likely on reasoning."
+            }
+            return "The model returned no reply (stop reason: \(reason ?? "none"))."
         }
     }
 }
@@ -295,6 +302,22 @@ public struct OpenAIClient: CloudClient {
 /// (AWS SigV4, GCP service accounts) and need separate adapter types,
 /// not a base-URL swap.
 public struct AnthropicClient: CloudClient {
+    static var summarizedAdaptiveThinking: [String: Any] { ["type": "adaptive", "display": "summarized"] }
+
+    /// Models that run adaptive thinking when `thinking` is omitted: Opus,
+    /// Sonnet and Haiku from major version 5, and every Fable and Mythos
+    /// model. Parsed from the id, not listed, so later releases match.
+    /// Older models (e.g. Opus 4.8) would start thinking if sent adaptive.
+    static func thinksByDefault(_ model: String) -> Bool {
+        let parts = model.split(separator: "-")
+        guard parts.count >= 3, parts[0] == "claude" else { return false }
+        switch parts[1] {
+        case "fable", "mythos": return true
+        case "opus", "sonnet", "haiku": return (Int(parts[2]) ?? 0) >= 5
+        default: return false
+        }
+    }
+
     public let apiKey: String
     public let baseURL: URL
     public let session: URLSession
@@ -345,13 +368,14 @@ public struct AnthropicClient: CloudClient {
                     // `top_p` for Claude 4.x models — `top_p` from params
                     // is intentionally ignored here.
                     //
-                    // `thinking` is mutually exclusive with non-default
-                    // `temperature`: when extended thinking is enabled the
-                    // API requires `temperature = 1.0`, so clamp. Models that
-                    // reject `temperature` or `thinking.type: enabled`
-                    // outright are handled by `CloudClients.openStream`.
+                    // Any `thinking` field (enabled, or the adaptive one sent
+                    // to default-thinking models) requires `temperature = 1.0`,
+                    // so clamp. Models that reject `temperature` or
+                    // `thinking.type: enabled` outright are handled by
+                    // `CloudClients.openStream`.
                     let thinkingEnabled = (params.thinkingBudgetTokens ?? 0) > 0
-                    let effectiveTemperature: Double = thinkingEnabled ? 1.0 : params.temperature
+                    let sendsThinking = thinkingEnabled || Self.thinksByDefault(model)
+                    let effectiveTemperature: Double = sendsThinking ? 1.0 : params.temperature
 
                     var body: [String: Any] = [
                         "model": model,
@@ -382,6 +406,10 @@ public struct AnthropicClient: CloudClient {
                             "type": "enabled",
                             "budget_tokens": budget,
                         ]
+                    } else if sendsThinking {
+                        // These models think anyway but stream empty thinking
+                        // text unless asked; this changes only visibility.
+                        body["thinking"] = Self.summarizedAdaptiveThinking
                     }
                     if !params.stopSequences.isEmpty {
                         body["stop_sequences"] = params.stopSequences
@@ -395,6 +423,14 @@ public struct AnthropicClient: CloudClient {
                         session: session, apiKey: apiKey
                     )
 
+                    // Thinking blocks are re-emitted between the think
+                    // filter's sentinels so it drives the live indicator and
+                    // disclosure. Sentinels, not `<think>` tags, so a reply
+                    // that mentions the tag literally is not hidden.
+                    // Consumers that keep history strip them.
+                    var inThinkingBlock = false
+                    var sawText = false
+                    var stopReason: String?
                     for try await line in bytes.lines {
                         try Task.checkCancellation()
                         guard line.hasPrefix("data:") else { continue }
@@ -405,13 +441,35 @@ public struct AnthropicClient: CloudClient {
                               let type = obj["type"] as? String
                         else { continue }
                         switch type {
+                        case "content_block_start":
+                            let btype = (obj["content_block"] as? [String: Any])?["type"] as? String
+                            if btype == "thinking" || btype == "redacted_thinking" {
+                                inThinkingBlock = true
+                                continuation.yield(ThinkBlockStreamFilter.openSentinel)
+                            }
+                        case "content_block_stop":
+                            if inThinkingBlock {
+                                inThinkingBlock = false
+                                continuation.yield(ThinkBlockStreamFilter.closeSentinel)
+                            }
                         case "content_block_delta":
-                            if let delta = obj["delta"] as? [String: Any],
-                               let dtype = delta["type"] as? String,
-                               dtype == "text_delta",
-                               let text = delta["text"] as? String,
-                               !text.isEmpty {
-                                continuation.yield(text)
+                            guard let delta = obj["delta"] as? [String: Any] else { continue }
+                            switch delta["type"] as? String {
+                            case "text_delta":
+                                if let text = delta["text"] as? String, !text.isEmpty {
+                                    sawText = true
+                                    continuation.yield(text)
+                                }
+                            case "thinking_delta":
+                                if let text = delta["thinking"] as? String, !text.isEmpty {
+                                    continuation.yield(text)
+                                }
+                            default:
+                                continue
+                            }
+                        case "message_delta":
+                            if let reason = (obj["delta"] as? [String: Any])?["stop_reason"] as? String {
+                                stopReason = reason
                             }
                         case "message_stop":
                             break  // fall through; stream closes after this event
@@ -422,6 +480,12 @@ public struct AnthropicClient: CloudClient {
                         default:
                             continue
                         }
+                    }
+                    if inThinkingBlock { continuation.yield(ThinkBlockStreamFilter.closeSentinel) }
+                    // A reply with no text (all tokens spent thinking, or a
+                    // refusal) would otherwise end as a silent empty message.
+                    guard sawText else {
+                        throw CloudError.emptyReply(stopReason: stopReason, maxTokens: params.maxTokens)
                     }
                     continuation.finish()
                 } catch is CancellationError {
@@ -509,7 +573,7 @@ public enum CloudClients {
                 guard let thinking = body["thinking"] as? [String: Any],
                       thinking["type"] as? String == "enabled"
                 else { return false }
-                body["thinking"] = ["type": "adaptive"]
+                body["thinking"] = AnthropicClient.summarizedAdaptiveThinking
                 return true
             }
         }

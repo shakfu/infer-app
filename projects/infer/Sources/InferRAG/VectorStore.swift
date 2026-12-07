@@ -237,19 +237,35 @@ public actor VectorStore {
     @discardableResult
     private func db() async throws -> Database {
         if let database { return database }
-        let fm = FileManager.default
-        let dir = databaseURL.deletingLastPathComponent()
-        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        let created: Database
-        do {
-            created = try Database(.uri(databaseURL.path))
-        } catch {
-            throw VectorStoreError.bootstrapFailed("open failed: \(error)")
+        // Callers arriving during the bootstrap await join the open in
+        // flight; otherwise each opens its own connection and the
+        // competing schema DDL fails with "database is locked".
+        if let opening { return try await opening.value }
+        let url = databaseURL
+        let task = Task { () async throws -> Database in
+            try? FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            let created: Database
+            do {
+                created = try Database(.uri(url.path))
+            } catch {
+                throw VectorStoreError.bootstrapFailed("open failed: \(error)")
+            }
+            try await Self.bootstrapSchema(created)
+            return created
         }
-        try await Self.bootstrapSchema(created)
-        self.database = created
+        opening = task
+        defer { opening = nil }
+        let created = try await task.value
+        database = created
         return created
     }
+
+    /// The open in flight, if any. Cleared on completion so a failed open
+    /// is retried by the next caller.
+    private var opening: Task<Database, Error>?
 
     /// Create the tables + virtual table if missing. Intentionally a
     /// static method on `Database` rather than on the actor — the

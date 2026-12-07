@@ -129,6 +129,27 @@ final class GenerationTests: XCTestCase {
         XCTAssertFalse(vm.isGenerating)
     }
 
+    /// The net cap counts stream chunks. Local backends stop there; cloud
+    /// replies, whose chunks hold several tokens, run to the provider's own
+    /// limit instead of being cut off silently.
+    func testNetCapAppliesToLocalBackendsButNotCloud() async throws {
+        func replyLength(_ backend: Backend) async throws -> (reply: Int, cap: Int) {
+            let runner = MockChatRunner(scripted: [.chunks([String](repeating: "x", count: 2000))])
+            let vm = makeViewModel(runner: runner)
+            vm.backend = backend
+            let cap = vm.activeDecodingParams.maxTokens
+            vm.input = "long"
+            vm.send()
+            try await settle(vm)
+            return (vm.messages.last?.text.count ?? 0, cap)
+        }
+        let local = try await replyLength(.llama)
+        XCTAssertLessThan(local.cap, 2000, "fixture must exceed the default cap")
+        XCTAssertEqual(local.reply, local.cap)
+        let cloud = try await replyLength(.cloud)
+        XCTAssertEqual(cloud.reply, 2000)
+    }
+
     func testThinkBlocksAreStrippedFromTheVisibleReply() async throws {
         let runner = MockChatRunner(scripted: [.text("a<think>hidden reasoning</think>b")])
         let vm = makeViewModel(runner: runner)

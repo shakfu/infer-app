@@ -94,7 +94,10 @@ extension SidebarView {
         }
         // Fetches the provider's model list on first show and on provider
         // change; skipped while the cached list is fresh.
-        .task(id: vm.makeCloudProvider()) { vm.refreshCloudModelCatalog(force: false) }
+        .task(id: vm.makeCloudProvider()) {
+            refreshCloudKeySource()
+            vm.refreshCloudModelCatalog(force: false)
+        }
 
         cloudKeyStatusRow
 
@@ -123,11 +126,9 @@ extension SidebarView {
         .buttonStyle(.bordered)
     }
 
-    /// Resolved-key status. Reads the keychain + env var on every render
-    /// — both are cheap operations (a single `SecItemCopyMatching` and a
-    /// dictionary lookup) and the sidebar isn't a hot path. Re-evaluates
-    /// when the user finishes the Set Key sheet because `showingCloudKeySheet`
-    /// flips and triggers a render.
+    /// Resolved-key status from `cloudKeySource`, which is refreshed on
+    /// provider change and Set-key sheet dismiss, not per render: each
+    /// keychain miss is a synchronous securityd round trip on the main thread.
     @ViewBuilder
     private var cloudKeyStatusRow: some View {
         let status = currentCloudKeyStatus()
@@ -140,6 +141,10 @@ extension SidebarView {
         let tint: Color
     }
 
+    func refreshCloudKeySource() {
+        cloudKeySource = vm.makeCloudProvider().flatMap { APIKeyStore.resolve(for: $0)?.source }
+    }
+
     private func currentCloudKeyStatus() -> KeyStatus {
         guard let provider = vm.makeCloudProvider() else {
             return KeyStatus(
@@ -148,8 +153,8 @@ extension SidebarView {
                 tint: .orange
             )
         }
-        if let resolved = APIKeyStore.resolve(for: provider) {
-            switch resolved.source {
+        if let source = cloudKeySource {
+            switch source {
             case .keychain:
                 return KeyStatus(icon: "checkmark.circle", label: "Key in keychain", tint: .green)
             case .envVar:

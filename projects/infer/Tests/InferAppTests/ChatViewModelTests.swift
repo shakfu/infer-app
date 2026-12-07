@@ -210,6 +210,47 @@ final class ChatViewModelTests: XCTestCase {
         XCTAssertEqual(turns.map(\.content), ["hello"])
     }
 
+    // MARK: - Copy to wiki
+
+    /// Repeated copies collect into one draft and focus a single
+    /// new-page tab.
+    func testCopyToWikiAppendsToOneDraftTab() {
+        let vm = makeViewModel()
+        vm.copyToWikiDraft("first")
+        vm.copyToWikiDraft("second")
+        let draftTab = WikiTab.page(id: ChatViewModel.newWikiPageSentinel)
+        XCTAssertEqual(vm.newWikiPageDraft, "first\n\nsecond")
+        XCTAssertEqual(vm.activeTab, draftTab)
+        XCTAssertEqual(vm.openTabs.filter { $0 == draftTab }.count, 1)
+    }
+
+    func testClosingTheDraftTabDiscardsTheDraft() {
+        let vm = makeViewModel()
+        vm.copyToWikiDraft("text")
+        vm.newWikiPageFolder = "notes"
+        vm.closeTab(.page(id: ChatViewModel.newWikiPageSentinel))
+        XCTAssertEqual(vm.newWikiPageDraft, "")
+        XCTAssertEqual(vm.newWikiPageFolder, "")
+    }
+
+    /// The draft is cleared once its page is saved, but not when the
+    /// sidebar creates an unrelated empty page through the same sentinel.
+    func testSavingClearsOnlyTheMatchingDraft() async throws {
+        let vm = makeViewModel()
+        try await waitUntil("workspace active") { vm.activeWorkspaceId != nil }
+
+        vm.copyToWikiDraft("keep")
+        vm.saveWikiPage(originalId: ChatViewModel.newWikiPageSentinel, newId: "empty", content: "")
+        try await waitUntil("empty page saved") { vm.openTabs.contains(.page(id: "empty")) }
+        XCTAssertEqual(vm.newWikiPageDraft, "keep")
+
+        vm.newWikiPageFolder = "projects"
+        vm.saveWikiPage(originalId: ChatViewModel.newWikiPageSentinel, newId: "projects/notes", content: "keep")
+        try await waitUntil("draft cleared") { vm.newWikiPageDraft.isEmpty }
+        XCTAssertEqual(vm.newWikiPageFolder, "")
+        XCTAssertTrue(vm.openTabs.contains(.page(id: "projects/notes")))
+    }
+
     // MARK: - Transcript state
 
     /// Polls on the main actor until `condition` holds or the deadline

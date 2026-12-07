@@ -374,14 +374,8 @@ extension ChatViewModel {
     }
 
     func cancelImageGeneration() {
-        // sd-cpp can't actually interrupt mid-generation (no public hook
-        // in the C API). Cancelling the Task here only stops *us* from
-        // consuming the stream and from launching follow-on calls — the
-        // current generate_image continues until it returns. Documented
-        // limitation of sd-cpp.
-        //
-        // Cloud cancellation is real — the URLSession data task is
-        // torn down by Task.cancel() propagation.
+        // Task.cancel() ends the stream and tears down the cloud URLSession
+        // task; sd.requestStop() aborts the in-flight local generate_image.
         sdGenerationTask?.cancel()
         let runner = self.sd
         let cloud = self.cloudImage

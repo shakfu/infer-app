@@ -67,12 +67,42 @@ final class CloudModelCatalogTests: XCTestCase {
             #"{"data":[{"id":"claude-new"},{"id":"claude-mid"}],"has_more":true,"last_id":"claude-mid"}"#,
             #"{"data":[{"id":"claude-old"}],"has_more":false,"last_id":"claude-old"}"#,
         ])
-        let ids = try await CloudModelCatalog.fetch(provider: .anthropic, apiKey: "sk-ant", session: makeStubSession())
+        let ids = try await CloudModelCatalog.fetch(provider: .anthropic, apiKey: "sk-ant", session: makeStubSession()).ids
         XCTAssertEqual(ids, ["claude-new", "claude-mid", "claude-old"])
         XCTAssertEqual(StubURLProtocol.urls.count, 2)
         XCTAssertEqual(StubURLProtocol.urls[1].absoluteString, "https://api.anthropic.com/v1/models?limit=1000&after_id=claude-mid")
         XCTAssertEqual(StubURLProtocol.lastRequest?.value(forHTTPHeaderField: "x-api-key"), "sk-ant")
         XCTAssertNotNil(StubURLProtocol.lastRequest?.value(forHTTPHeaderField: "anthropic-version"))
+    }
+
+    /// Anthropic's per-model `max_tokens` is cached so the runner can size
+    /// requests to what each model accepts.
+    func testAnthropicOutputLimitsAreCached() async throws {
+        respond([#"{"data":[{"id":"claude-a","max_tokens":128000},{"id":"claude-b"}],"has_more":false}"#])
+        try await CloudModelCatalog.refresh(
+            provider: .anthropic, apiKey: "k", session: makeStubSession(), cacheDirectory: cacheDir
+        )
+        XCTAssertEqual(CloudModelCatalog.outputLimit(for: .anthropic, model: "claude-a", cacheDirectory: cacheDir), 128000)
+        XCTAssertNil(CloudModelCatalog.outputLimit(for: .anthropic, model: "claude-b", cacheDirectory: cacheDir))
+    }
+
+    /// Cache files written before `outputLimits` existed must still decode.
+    func testEntryWithoutOutputLimitsDecodes() throws {
+        let legacy = #"{"endpoint":"e","fetchedAt":0,"models":["m"]}"#
+        let entry = try JSONDecoder().decode(CloudModelCatalog.Entry.self, from: Data(legacy.utf8))
+        XCTAssertEqual(entry.models, ["m"])
+        XCTAssertNil(entry.outputLimits)
+    }
+
+    /// A pre-limits Anthropic cache entry is treated as absent, so the next
+    /// refresh records the caps instead of serving it for up to a day.
+    func testAnthropicEntryWithoutOutputLimitsIsRefetched() throws {
+        let file = try XCTUnwrap(CloudModelCatalog.cacheFile(for: .anthropic, in: cacheDir))
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        let endpoint = CloudModelCatalog.listURL(for: .anthropic).absoluteString
+        let legacy = #"{"endpoint":"\#(endpoint)","fetchedAt":0,"models":["claude-x"]}"#
+        try Data(legacy.utf8).write(to: file)
+        XCTAssertNil(CloudModelCatalog.cached(for: .anthropic, cacheDirectory: cacheDir))
     }
 
     func testRefreshCachesAndSuggestionsPreferFetchedList() async throws {

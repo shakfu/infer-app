@@ -77,9 +77,8 @@ private final class SDCallbackBridge: @unchecked Sendable {
 /// Important sd-cpp specifics:
 /// - Progress / log callbacks are **global**, not per-context. We set them
 ///   each time `generate` runs so the bridge box matches the active task.
-/// - There is no in-flight cancel API. `requestStop()` is a soft signal that
-///   takes effect only between user-initiated generations; an already-running
-///   `generate_image` runs to completion. Documented limitation of sd-cpp.
+/// - `requestStop()` aborts an in-flight `generate_image` via
+///   `sd_cancel_generation`; sd-cpp polls the flag between steps and stages.
 /// - Decode quality / speed depends on `flash_attn`, `vae_tiling`, and the
 ///   weight type the model was quantised to. Defaults below mirror what
 ///   leejet's CLI uses.
@@ -88,9 +87,6 @@ public actor StableDiffusionRunner {
     private var loadedModelPath: String?
     private var isLoading = false
     private var isGenerating = false
-    /// Soft cancel: the in-flight `generate_image` doesn't see this, but
-    /// the actor checks it before launching a follow-on call.
-    private var cancelRequested = false
 
     public init() {}
 
@@ -122,7 +118,8 @@ public actor StableDiffusionRunner {
         offloadParamsToCPU: Bool = false,
         nThreads: Int? = nil
     ) async throws {
-        guard !isLoading else { throw StableDiffusionError.busy }
+        // Reload frees ctx, which a running generate_image still uses.
+        guard !isLoading, !isGenerating else { throw StableDiffusionError.busy }
 
         // At least one of modelPath / diffusionModelPath must be present.
         let primary = modelPath ?? diffusionModelPath
@@ -240,7 +237,6 @@ public actor StableDiffusionRunner {
                 return
             }
             isGenerating = true
-            cancelRequested = false
 
             let promptCopy = prompt
             let negCopy = negativePrompt
@@ -258,6 +254,9 @@ public actor StableDiffusionRunner {
                 // continuation so each .step on the C side becomes a
                 // `.step` event on the Swift stream.
                 let bridge = SDCallbackBridge { step, total, secsPerStep in
+                    // generate_image clears the cancel flag on entry, so a
+                    // Stop that landed before then is re-issued here.
+                    if Task.isCancelled { sd_cancel_generation(ctxBox.ctx, SD_CANCEL_ALL) }
                     continuation.yield(.step(
                         current: step,
                         total: total,
@@ -291,15 +290,14 @@ public actor StableDiffusionRunner {
                 gen.seed = seed
                 gen.batch_count = 1
 
-                // sd-cpp 0.4.0 returns images through out-params rather
-                // than as the return value; the bool reports success.
-                var imagesOut: UnsafeMutablePointer<sd_image_t>?
-                var imageCount: Int32 = 0
+                // The result owns every image's pixels; one
+                // free_sd_image_generation_result releases them all.
+                var result: UnsafeMutablePointer<sd_image_generation_result_t>?
                 let ok = promptCopy.withCString { p in
                     negCopy.withCString { np in
                         gen.prompt = p
                         gen.negative_prompt = np
-                        return generate_image(ctx, &gen, &imagesOut, &imageCount)
+                        return generate_image(ctx, &gen, &result)
                     }
                 }
 
@@ -307,25 +305,19 @@ public actor StableDiffusionRunner {
                 sd_set_progress_callback(nil, nil)
                 Unmanaged<SDCallbackBridge>.fromOpaque(bridgePtr).release()
 
-                guard ok, let imagesOut, imageCount > 0 else {
-                    // A false return leaves nothing to free; a true return
-                    // with a null/empty array shouldn't happen, but free
-                    // the array anyway rather than assume.
-                    if let imagesOut { free(imagesOut) }
+                guard ok, let result, result.pointee.count > 0,
+                      let items = result.pointee.items,
+                      let data = items[0].image.data else {
+                    if let result { free_sd_image_generation_result(result) }
                     continuation.finish(throwing: StableDiffusionError.generateFailed)
                     await self?.finishGeneration()
                     return
                 }
-                // `batch_count = 1` so only the first image is meaningful,
-                // but every element's `data` is separately heap-owned by
-                // sd-cpp — free them all or a multi-image return leaks.
-                let img = imagesOut[0]
+                // `batch_count = 1`, so only the first image is used.
+                let img = items[0].image
                 let pixelCount = Int(img.width) * Int(img.height) * Int(img.channel)
-                let pixelData = Data(bytes: img.data, count: pixelCount)
-                for i in 0..<Int(imageCount) {
-                    free(imagesOut[i].data)
-                }
-                free(imagesOut)
+                let pixelData = Data(bytes: data, count: pixelCount)
+                free_sd_image_generation_result(result)
 
                 // Encode + persist. PNG with sidecar JSON metadata so
                 // gallery rebuilds + reproducing seeds is straightforward.
@@ -364,15 +356,16 @@ public actor StableDiffusionRunner {
         isGenerating = false
     }
 
-    /// Soft cancel — sd-cpp doesn't expose an in-flight cancel hook, so
-    /// this only matters for back-to-back calls (next generation aborts
-    /// before invoking generate_image). Documented limitation.
+    /// Abort the in-flight generation. `generate_image` then returns false
+    /// at its next cancel check; sd-cpp's flag is atomic.
     public func requestStop() {
-        cancelRequested = true
+        if let ctx { sd_cancel_generation(ctx, SD_CANCEL_ALL) }
     }
 
+    /// Leaves ctx allocated if a generation has not yet returned from
+    /// cancellation: freeing it under generate_image is a use-after-free.
     public func shutdown() {
-        if let ctx {
+        if let ctx, !isGenerating {
             free_sd_ctx(ctx)
             self.ctx = nil
         }

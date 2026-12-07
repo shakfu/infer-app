@@ -50,6 +50,9 @@ struct SidebarView: View {
     /// here (not the VM) because it's transient UI state with no
     /// persistence requirement.
     @State var showingCloudKeySheet = false
+    /// Where the active cloud provider's key resolves from; nil = no key.
+    /// Cached because resolving is a synchronous keychain query.
+    @State var cloudKeySource: APIKeyStore.Source?
     @AppStorage(PersistKey.sidebarTab) var tabRaw: String = SidebarTab.model.rawValue
 
     var tab: Binding<SidebarTab> {
@@ -60,6 +63,11 @@ struct SidebarView: View {
     }
 
     var body: some View {
+        #if DEBUG
+        // Logs what invalidated each render, under subsystem
+        // com.apple.SwiftUI, category "Changed Body Properties".
+        if #available(macOS 14.1, *) { let _ = Self._logChanges() }
+        #endif
         VStack(spacing: 0) {
             tabBar
             Divider()

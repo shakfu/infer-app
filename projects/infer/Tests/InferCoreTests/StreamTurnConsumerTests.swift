@@ -103,4 +103,18 @@ final class StreamTurnConsumerTests: XCTestCase {
         }
         XCTAssertEqual(sink.display.joined(), "partial")
     }
+
+    /// A stream that fails mid-thought must still report thinking as ended,
+    /// or the live indicator stays on after the error.
+    func testErrorMidThoughtClearsThinkingState() async throws {
+        let sink = Sink()
+        do {
+            _ = try await run(["<think>", "still going"], error: Boom(), into: sink)
+            XCTFail("expected throw")
+        } catch is Boom {
+            // expected
+        }
+        XCTAssertEqual(sink.thinkingSnapshots.last?.0, "still going")
+        XCTAssertEqual(sink.thinkingSnapshots.last?.1, false)
+    }
 }

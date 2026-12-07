@@ -47,19 +47,26 @@ public enum StreamTurnConsumer {
     ) async throws -> (display: String, thinking: String) {
         var filter = ThinkBlockStreamFilter()
         var display = ""
-        for try await piece in stream {
-            let shown = filter.feed(piece)
-            if !shown.isEmpty {
-                display += shown
-                await onDisplayDelta(shown)
+        do {
+            for try await piece in stream {
+                let shown = filter.feed(piece)
+                if !shown.isEmpty {
+                    display += shown
+                    await onDisplayDelta(shown)
+                }
+                await onThinking(filter.thinking, filter.inThink)
+                await onRawPiece(piece)
+                await onToken(!shown.isEmpty)
+                if await netCountSoFar() >= netCap, !filter.inThink {
+                    await requestStop()
+                    break
+                }
             }
-            await onThinking(filter.thinking, filter.inThink)
-            await onRawPiece(piece)
-            await onToken(!shown.isEmpty)
-            if await netCountSoFar() >= netCap, !filter.inThink {
-                await requestStop()
-                break
-            }
+        } catch {
+            // Otherwise a stream that fails mid-thought leaves the live
+            // thinking indicator on.
+            await onThinking(filter.thinking, false)
+            throw error
         }
         let tail = filter.flush()
         if !tail.isEmpty {

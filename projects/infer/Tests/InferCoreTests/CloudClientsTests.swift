@@ -253,6 +253,74 @@ final class CloudClientsTests: XCTestCase {
         }
         XCTAssertEqual(collected, "ab")
     }
+    private func anthropicStream(_ sse: String, maxTokens: Int = 64) -> AsyncThrowingStream<String, Error> {
+        StubURLProtocol.handler = { req in Self.status(200, sse, for: req) }
+        let client = AnthropicClient(apiKey: "k", baseURL: URL(string: "https://api.test")!, session: makeStubSession())
+        return client.streamChat(
+            messages: [CloudChatMessage(role: .user, content: "hi")],
+            model: "claude-test",
+            params: CloudGenerationParams(maxTokens: maxTokens)
+        )
+    }
+
+    /// Thinking blocks must reach the think filter (live indicator and
+    /// disclosure), not be dropped, and must stay out of the visible reply.
+    func testAnthropicStreamsThinkingBetweenSentinels() async throws {
+        let sse = """
+        data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}
+
+        data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"reason <think> here"}}
+
+        data: {"type":"content_block_stop","index":0}
+
+        data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}
+
+        data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"see </think> answer"}}
+
+        data: {"type":"content_block_stop","index":1}
+
+        data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}
+
+        data: {"type":"message_stop"}
+
+
+        """
+        var filter = ThinkBlockStreamFilter()
+        var shown = ""
+        for try await piece in anthropicStream(sse) { shown += filter.feed(piece) }
+        shown += filter.flush()
+        XCTAssertEqual(filter.thinking, "reason <think> here")
+        XCTAssertEqual(shown, "see </think> answer")
+        XCTAssertFalse(filter.inThink)
+    }
+
+    /// A reply that spends every output token thinking used to end as a
+    /// silent empty message; it must surface as an error naming the cap.
+    func testAnthropicThinkingOnlyReplyAtMaxTokensThrows() async throws {
+        let sse = """
+        data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}
+
+        data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"long"}}
+
+        data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}
+
+        data: {"type":"message_stop"}
+
+
+        """
+        var pieces: [String] = []
+        do {
+            for try await piece in anthropicStream(sse, maxTokens: 4608) { pieces.append(piece) }
+            XCTFail("expected emptyReply")
+        } catch let error as CloudError {
+            XCTAssertEqual(error, .emptyReply(stopReason: "max_tokens", maxTokens: 4608))
+            XCTAssertTrue(error.localizedDescription.contains("4608"))
+        }
+        // The open thinking block is closed before the error, so the live
+        // indicator turns off.
+        XCTAssertEqual(pieces.last, ThinkBlockStreamFilter.closeSentinel)
+    }
+
     // MARK: - Request path
 
     func testOpenAIPathAppendsToVersionedBaseURL() async throws {
@@ -363,7 +431,42 @@ final class CloudClientsTests: XCTestCase {
         XCTAssertEqual(out, "ok")
         let thinking = try XCTUnwrap(Self.lastBodyJSON()["thinking"] as? [String: Any])
         XCTAssertEqual(thinking["type"] as? String, "adaptive")
+        XCTAssertEqual(thinking["display"] as? String, "summarized")
         XCTAssertNil(thinking["budget_tokens"])
+    }
+
+    func testThinksByDefaultParsesFamilyAndMajorVersion() {
+        for id in ["claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+                   "claude-fable-5-2", "claude-mythos-5-1", "claude-opus-6"] {
+            XCTAssertTrue(AnthropicClient.thinksByDefault(id), id)
+        }
+        for id in ["claude-opus-4-8", "claude-opus-4-5", "claude-sonnet-4-6", "claude-haiku-4-5",
+                   "claude-3-5-sonnet-latest", "gpt-5", "claude-opus"] {
+            XCTAssertFalse(AnthropicClient.thinksByDefault(id), id)
+        }
+    }
+
+    /// Default-thinking models get summarized display, or their thinking
+    /// text streams empty; older models get no `thinking`, which would
+    /// switch thinking on for them.
+    func testSummarizedThinkingSentOnlyToDefaultThinkingModels() async throws {
+        let okSSE = "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n"
+        StubURLProtocol.handler = { req in Self.status(200, okSSE, for: req) }
+        let client = AnthropicClient(apiKey: "k", baseURL: URL(string: "https://api.test")!, session: makeStubSession())
+        func sentThinking(_ model: String) async throws -> [String: Any]? {
+            for try await _ in client.streamChat(
+                messages: [CloudChatMessage(role: .user, content: "hi")], model: model, params: CloudGenerationParams()
+            ) {}
+            return Self.lastBodyJSON()["thinking"] as? [String: Any]
+        }
+        let modern = try await sentThinking("claude-opus-5-5")
+        XCTAssertEqual(modern?["type"] as? String, "adaptive")
+        XCTAssertEqual(modern?["display"] as? String, "summarized")
+        // The API rejects any other temperature alongside `thinking`.
+        XCTAssertEqual(Self.lastBodyJSON()["temperature"] as? Double, 1.0)
+        let older = try await sentThinking("claude-opus-4-8")
+        XCTAssertNil(older)
+        XCTAssertEqual(Self.lastBodyJSON()["temperature"] as? Double, CloudGenerationParams().temperature)
     }
 
     func testUnrelated400IsNotRetried() async {

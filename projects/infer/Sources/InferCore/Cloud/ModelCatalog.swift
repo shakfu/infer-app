@@ -15,6 +15,9 @@ public enum CloudModelCatalog {
         public let endpoint: String
         public let fetchedAt: Date
         public let models: [String]
+        /// Output-token cap per model id, where the provider reports one
+        /// (Anthropic's `max_tokens`). Optional so older cache files decode.
+        public var outputLimits: [String: Int]? = nil
     }
 
     public static var defaultCacheDirectory: URL? {
@@ -32,9 +35,12 @@ public enum CloudModelCatalog {
         cacheDirectory: URL? = defaultCacheDirectory,
         now: Date = Date()
     ) async throws -> [String] {
-        let models = try await fetch(provider: provider, apiKey: apiKey, session: session)
+        let (models, limits) = try await fetch(provider: provider, apiKey: apiKey, session: session)
         guard let file = cacheFile(for: provider, in: cacheDirectory) else { return models }
-        let entry = Entry(endpoint: listURL(for: provider).absoluteString, fetchedAt: now, models: models)
+        let entry = Entry(
+            endpoint: listURL(for: provider).absoluteString, fetchedAt: now, models: models,
+            outputLimits: limits
+        )
         try FileManager.default.createDirectory(
             at: file.deletingLastPathComponent(), withIntermediateDirectories: true
         )
@@ -58,7 +64,19 @@ public enum CloudModelCatalog {
             return decoded
         }()
         guard let entry, entry.endpoint == listURL(for: provider).absoluteString else { return nil }
+        // An Anthropic entry written before limits were recorded would leave
+        // the runner without the caps for older models; refetch it.
+        if case .anthropic = provider, entry.outputLimits == nil { return nil }
         return entry
+    }
+
+    /// Cached output-token cap for `model`, or nil when unknown.
+    public static func outputLimit(
+        for provider: CloudProvider,
+        model: String,
+        cacheDirectory: URL? = defaultCacheDirectory
+    ) -> Int? {
+        cached(for: provider, cacheDirectory: cacheDirectory)?.outputLimits?[model]
     }
 
     public static func isFresh(_ entry: Entry?, now: Date = Date()) -> Bool {
@@ -78,8 +96,9 @@ public enum CloudModelCatalog {
         provider: CloudProvider,
         apiKey: String,
         session: URLSession
-    ) async throws -> [String] {
+    ) async throws -> (ids: [String], limits: [String: Int]) {
         var ids: [String] = []
+        var limits: [String: Int] = [:]
         var url = listURL(for: provider)
         // Anthropic paginates; 10 pages of 1000 is far beyond any real list.
         for _ in 0..<10 {
@@ -103,6 +122,7 @@ public enum CloudModelCatalog {
             }
             let page = try parse(data, provider: provider)
             ids += page.ids
+            limits.merge(page.limits) { _, new in new }
             guard let after = page.nextAfterId,
                   var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
             else { break }
@@ -111,12 +131,14 @@ public enum CloudModelCatalog {
             guard let next = components.url else { break }
             url = next
         }
-        return ids
+        return (ids, limits)
     }
 
     /// Extract chat model ids from one response page. Anthropic keeps API
     /// order (newest first); the others sort by id.
-    static func parse(_ data: Data, provider: CloudProvider) throws -> (ids: [String], nextAfterId: String?) {
+    static func parse(
+        _ data: Data, provider: CloudProvider
+    ) throws -> (ids: [String], nextAfterId: String?, limits: [String: Int]) {
         guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let items = obj["data"] as? [[String: Any]]
         else { throw CloudError.decodingFailed("model list has no `data` array") }
@@ -125,7 +147,11 @@ public enum CloudModelCatalog {
         case .anthropic:
             let ids = items.compactMap { $0["id"] as? String }
             let more = obj["has_more"] as? Bool ?? false
-            return (ids, more ? obj["last_id"] as? String : nil)
+            var limits: [String: Int] = [:]
+            for item in items {
+                if let id = item["id"] as? String, let cap = item["max_tokens"] as? Int { limits[id] = cap }
+            }
+            return (ids, more ? obj["last_id"] as? String : nil, limits)
         case .openrouter:
             let ids = items.filter { item in
                 // Keep models that emit text; missing metadata counts as text.
@@ -133,11 +159,11 @@ public enum CloudModelCatalog {
                 else { return true }
                 return outputs.contains("text")
             }.compactMap { $0["id"] as? String }
-            return (ids.sorted(), nil)
+            return (ids.sorted(), nil, [:])
         case .openai:
-            return (items.compactMap { $0["id"] as? String }.filter(isOpenAIChatModel).sorted(), nil)
+            return (items.compactMap { $0["id"] as? String }.filter(isOpenAIChatModel).sorted(), nil, [:])
         case .openaiCompatible:
-            return (items.compactMap { $0["id"] as? String }.sorted(), nil)
+            return (items.compactMap { $0["id"] as? String }.sorted(), nil, [:])
         }
     }
 

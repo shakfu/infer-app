@@ -11,6 +11,7 @@ struct InferApp: App {
     @State private var chatVM = ChatViewModel()
     @AppStorage("infer.appearance") private var appearanceRaw: String = AppearanceMode.light.rawValue
     @AppStorage(PersistKey.sidebarOpen) private var sidebarOpen: Bool = true
+    @AppStorage(PersistKey.wikiSidebarOpen) private var wikiSidebarOpen: Bool = true
     @AppStorage(PersistKey.sidebarTab) private var sidebarTabRaw: String = SidebarTab.model.rawValue
 
     /// Compatible agents in picker order (Personas before Agents,
@@ -66,6 +67,19 @@ struct InferApp: App {
                 Button("Copy Transcript as Markdown") { chatVM.copyTranscriptAsMarkdown() }
                     .keyboardShortcut("c", modifiers: [.command, .shift])
                     .disabled(chatVM.messages.isEmpty)
+            }
+            // Same flags as the header's sidebar buttons. Xcode's
+            // navigator / inspector shortcuts, since ChatView has no
+            // NavigationSplitView to supply a system Toggle Sidebar.
+            CommandGroup(replacing: .sidebar) {
+                Button(wikiSidebarOpen ? "Hide Left Sidebar" : "Show Left Sidebar") {
+                    wikiSidebarOpen.toggle()
+                }
+                .keyboardShortcut("0", modifiers: .command)
+                Button(sidebarOpen ? "Hide Right Sidebar" : "Show Right Sidebar") {
+                    sidebarOpen.toggle()
+                }
+                .keyboardShortcut("0", modifiers: [.command, .option])
             }
             CommandMenu("Agent") {
                 Button("Focus Agent Picker") {

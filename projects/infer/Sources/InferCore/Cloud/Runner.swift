@@ -36,11 +36,27 @@ public actor CloudRunner {
     /// tests inject a stub to avoid touching the network. Stored as a
     /// `@Sendable` closure so the runner stays usable from any actor.
     private let clientFactory: @Sendable (CloudProvider, String) -> CloudClient
+    /// Output-token cap the provider reports for a model, if known.
+    private let outputLimit: @Sendable (CloudProvider, String) -> Int?
 
     public init(
-        clientFactory: @escaping @Sendable (CloudProvider, String) -> CloudClient = CloudRunner.defaultClientFactory
+        clientFactory: @escaping @Sendable (CloudProvider, String) -> CloudClient = CloudRunner.defaultClientFactory,
+        outputLimit: @escaping @Sendable (CloudProvider, String) -> Int? = { provider, model in
+            CloudModelCatalog.outputLimit(for: provider, model: model)
+        }
     ) {
         self.clientFactory = clientFactory
+        self.outputLimit = outputLimit
+    }
+
+    /// `max_tokens` floor for Anthropic. Its models think by default and the
+    /// thinking counts against `max_tokens`, so the caller's cap (sized for
+    /// local models' visible output) can be spent before any text. The
+    /// visible-output cap is enforced by the caller's net-token count.
+    static let anthropicMaxTokensFloor = 64_000
+
+    static func anthropicMaxTokens(requested: Int, modelLimit: Int?) -> Int {
+        min(max(requested, anthropicMaxTokensFloor), modelLimit ?? .max)
     }
 
     public static let defaultClientFactory: @Sendable (CloudProvider, String) -> CloudClient = { provider, apiKey in
@@ -173,6 +189,11 @@ public actor CloudRunner {
             // `maxTokens` override (matches the local runners' shape).
             var sendParams = self.params
             sendParams.maxTokens = maxTokens
+            if case .anthropic = provider {
+                sendParams.maxTokens = Self.anthropicMaxTokens(
+                    requested: maxTokens, modelLimit: outputLimit(.anthropic, model)
+                )
+            }
 
             isGenerating = true
             let task = Task {
@@ -180,6 +201,9 @@ public actor CloudRunner {
                 // helpers below are direct sync calls — no await hop needed.
                 defer { self.finishGeneration() }
 
+                // History keeps only visible text: a client may stream
+                // reasoning as a think block, which must not be resent.
+                var filter = ThinkBlockStreamFilter()
                 var assistant = ""
                 do {
                     let stream = client.streamChat(
@@ -193,9 +217,10 @@ public actor CloudRunner {
                             continuation.finish(throwing: CloudError.cancelled)
                             return
                         }
-                        assistant += piece
+                        assistant += filter.feed(piece)
                         continuation.yield(piece)
                     }
+                    assistant += filter.flush()
                     self.commitAssistant(text: assistant)
                     continuation.finish()
                 } catch is CancellationError {

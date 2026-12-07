@@ -87,6 +87,10 @@ extension ChatViewModel {
         // For non-reasoning models no thinking fires and the two
         // caps are effectively simultaneous.
         let runnerMaxTokens = maxTokens + self.settings.thinkingBudget
+        // Cloud replies end at the provider's `max_tokens` and report why.
+        // The net cap counts stream chunks, which for cloud hold several
+        // tokens each, and it cut replies off silently.
+        let netCap = backend == .cloud ? Int.max : maxTokens
 
         // Record the turn in the vault (best-effort; never blocks generation).
         // Under a non-Default agent the raw system prompt is owned by the
@@ -253,7 +257,7 @@ extension ChatViewModel {
                         firstSegmentAssistantIndex: assistantIndex,
                         state: dispatchState,
                         runnerMaxTokens: runnerMaxTokens,
-                        netCap: maxTokens,
+                        netCap: netCap,
                         backend: backend,
                         attachedImage: attachedImage
                     )

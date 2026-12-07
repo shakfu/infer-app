@@ -28,18 +28,18 @@ final class CloudModelCatalogExternalTests: XCTestCase {
     }
 
     func testOpenAIListIsFilteredToChatModels() async throws {
-        let ids = try await CloudModelCatalog.fetch(provider: .openai, apiKey: key("OPENAI_API_KEY"), session: .shared)
+        let ids = try await CloudModelCatalog.fetch(provider: .openai, apiKey: key("OPENAI_API_KEY"), session: .shared).ids
         XCTAssertFalse(ids.isEmpty)
         XCTAssertFalse(ids.contains { $0.contains("embedding") || $0.contains("tts") })
     }
 
     func testAnthropicListIsNonEmpty() async throws {
-        let ids = try await CloudModelCatalog.fetch(provider: .anthropic, apiKey: key("ANTHROPIC_API_KEY"), session: .shared)
+        let ids = try await CloudModelCatalog.fetch(provider: .anthropic, apiKey: key("ANTHROPIC_API_KEY"), session: .shared).ids
         XCTAssertTrue(ids.contains { $0.hasPrefix("claude-") })
     }
 
     func testOpenRouterListIsNonEmpty() async throws {
-        let ids = try await CloudModelCatalog.fetch(provider: .openrouter, apiKey: key("OPENROUTER_API_KEY"), session: .shared)
+        let ids = try await CloudModelCatalog.fetch(provider: .openrouter, apiKey: key("OPENROUTER_API_KEY"), session: .shared).ids
         XCTAssertTrue(ids.contains { $0.contains("/") })
     }
 }

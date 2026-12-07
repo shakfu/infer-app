@@ -105,6 +105,21 @@ final class VectorStoreTests: XCTestCase {
 
     // MARK: - Initialization and metadata
 
+    /// Concurrent first calls must share one connection. Each caller that
+    /// saw no handle across the schema-bootstrap await opened its own, and
+    /// the competing DDL failed with "database is locked".
+    func testConcurrentFirstAccessOpensOneConnection() async throws {
+        for _ in 0..<20 {
+            let store = makeStore(named: "race-\(UUID().uuidString).sqlite")
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for _ in 0..<8 {
+                    group.addTask { _ = try await store.rowCounts() }
+                }
+                try await group.waitForAll()
+            }
+        }
+    }
+
     func testEnsureInitializedCreatesMetadataAndIsIdempotent() async throws {
         let store = makeStore()
         let first = try await initialize(store, workspace: 1)

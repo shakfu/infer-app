@@ -857,7 +857,7 @@ extension SidebarView {
             }
         }
         .onAppear { vm.refreshAvailableModelsIfNeeded() }
-        .sheet(isPresented: $showingCloudKeySheet) {
+        .sheet(isPresented: $showingCloudKeySheet, onDismiss: refreshCloudKeySource) {
             CloudKeySheet(vm: vm, isPresented: $showingCloudKeySheet)
         }
     }

@@ -88,7 +88,7 @@ public actor WikiStore {
 
     /// Wiki directory for a workspace. Created on demand by writers;
     /// readers handle missing dirs as "empty wiki".
-    public func wikiDirectory(for workspaceId: Int64) -> URL {
+    public nonisolated func wikiDirectory(for workspaceId: Int64) -> URL {
         rootURL
             .appendingPathComponent(String(workspaceId), isDirectory: true)
             .appendingPathComponent("wiki", isDirectory: true)

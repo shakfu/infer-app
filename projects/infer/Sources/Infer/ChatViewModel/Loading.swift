@@ -7,14 +7,19 @@ extension ChatViewModel {
     /// Autoload the most-recently-used model whose artifact still exists on
     /// disk. Iterates the vault's `models` table in last-used order; the first
     /// entry that passes the availability check wins. Cloud doesn't have a
-    /// vault entry — if the persisted backend was `.cloud`, we restore the
-    /// picker but don't auto-configure (would silently consume credentials
-    /// at every launch); the user clicks Load when ready.
+    /// vault entry: if the persisted backend was `.cloud`, configure it when
+    /// provider, model and key are all present. Configuring is local (no
+    /// request is sent), so this costs nothing until the user sends a prompt.
+    /// A missing piece leaves the picker restored without an error alert.
     func autoLoadLastModel() {
         guard !modelLoaded, !isLoadingModel else { return }
         if let raw = UserDefaults.standard.string(forKey: PersistKey.backend),
            let last = Backend(rawValue: raw), last == .cloud {
             self.backend = .cloud
+            if let provider = makeCloudProvider(), !cloudActiveModel.isEmpty,
+               APIKeyStore.resolve(for: provider) != nil {
+                loadCloud()
+            }
             return
         }
         Task { [weak self] in
