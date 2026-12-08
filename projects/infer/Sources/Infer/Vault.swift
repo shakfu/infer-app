@@ -1,5 +1,8 @@
 import Foundation
 import GRDB
+// Unused directly. Release builds inline GRDB's `sqlite3_*` calls, and the
+// compiler crashes deserializing them unless this module is loaded.
+import SQLite3
 
 enum VaultError: Error, Equatable {
     /// Caller-provided input failed validation. Message is

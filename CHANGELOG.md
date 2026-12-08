@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **`make dmg` and a Build workflow.** `make dmg` writes `build/Infer-<version>.dmg` from the Release bundle, ad-hoc signed. `.github/workflows/build.yml` runs it on `workflow_dispatch` or a pushed version tag. For a tag, it also creates a GitHub release with the DMG and notes from `scripts/release_notes.py`. The tag must match the app version. There is no Developer ID signing or notarization, so Gatekeeper asks on first open. `scripts/versions.toml` lists the upstream versions for the release notes; `scripts/tests/test_release_notes.py` checks it against the Makefile and `build_xcframeworks.py`.
+
+### Fixed
+
+- **Release builds no longer crash the compiler.** Since SQLiteVec 0.0.16, nothing in the `Infer` module loads the SDK's `SQLite3` module. The optimizer inlines GRDB's `sqlite3_*` calls and aborts deserializing them. With 0.0.14, the public `sqlite-vec.h` included `sqlite3ext.h`, which resolved to the SDK copy and loaded the module by accident. `Vault.swift` now imports `SQLite3` explicitly. Debug builds were unaffected, so 0.7.0 tested clean but cannot build a Release bundle.
+
 ## [0.7.0]
 
 ### Added

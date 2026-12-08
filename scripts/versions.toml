@@ -1,0 +1,10 @@
+# Upstream versions infer-app builds against. Read by scripts/release_notes.py.
+# Keep in step with the Makefile (STACK_VERSION, SQLITEVEC_TAG) and the
+# build_xcframeworks.py defaults; scripts/tests/test_release_notes.py checks.
+
+ggml_stack = "1.0.0"
+# Tags the ggml stack release was built from (cyllama scripts/versions.toml).
+llama_cpp = "b12359"
+whisper_cpp = "v1.9.5"
+stable_diffusion_cpp = "master-1094-3bad892"
+sqlitevec = "0.0.16"

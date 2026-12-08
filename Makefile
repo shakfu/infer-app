@@ -51,7 +51,7 @@ INFER_BIN := $(INFER_PRODUCT_DIR)/Infer
 
 .PHONY: all build bundle run clean clean-infer clean-mlx-cache clean-stack reset test
 .PHONY: fetch-stack build-stack fetch-webassets fetch-sqlitevec fetch-tree-sitter-qmd fetch-tree-sitter-python fetch-python generate-icon
-.PHONY: build-release bundle-release run-release release
+.PHONY: build-release bundle-release run-release release dmg
 .PHONY: plugins-gen plugins-gen-check
 
 all: build
@@ -355,6 +355,27 @@ run-release:
 	$(MAKE) run INFER_CONFIG=Release
 
 release: bundle-release
+
+# Release bundle as build/Infer-<version>.dmg. Ad-hoc signed: `bundle` copies
+# frameworks in after the linker signs the binary, which breaks the seal. No
+# Developer ID or notarization, so Gatekeeper asks on first open.
+INFER_VERSION = $(shell /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" $(INFER_DIR)/Sources/Infer/Info.plist)
+RELEASE_APP := $(BUILD_DIR)/Release/Infer.app
+DMG_STAGING := $(BUILD_DIR)/dmg-staging
+
+# The stack release zip carries AppleDouble `._*` entries, which `unzip` writes
+# out as files; codesign rejects them inside a framework.
+dmg: bundle-release
+	@find $(RELEASE_APP) -name '._*' -delete
+	@xattr -cr $(RELEASE_APP)
+	@codesign --force --deep --sign - $(RELEASE_APP)
+	@rm -rf $(DMG_STAGING) && mkdir -p $(DMG_STAGING)
+	@ditto $(RELEASE_APP) $(DMG_STAGING)/Infer.app
+	@ln -s /Applications $(DMG_STAGING)/Applications
+	@hdiutil create -quiet -volname "Infer $(INFER_VERSION)" -srcfolder $(DMG_STAGING) \
+		-format UDZO -ov $(BUILD_DIR)/Infer-$(INFER_VERSION).dmg
+	@rm -rf $(DMG_STAGING)
+	@echo "Built $(BUILD_DIR)/Infer-$(INFER_VERSION).dmg"
 
 # Regenerate the placeholder app icon. The .icns is committed, so this only
 # needs to run when the design changes. Requires /usr/bin/iconutil (ships

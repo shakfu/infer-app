@@ -1,0 +1,78 @@
+# Builds build/Infer-<version>.dmg (`make dmg`).
+#
+# - workflow_dispatch: uploads the DMG as a workflow artifact.
+# - pushing a version tag (0.7.0 or v0.7.0): also creates a GitHub release
+#   for the tag, with notes from scripts/release_notes.py and the DMG attached.
+#   The tag must match CFBundleShortVersionString in Info.plist.
+#
+# The DMG is ad-hoc signed and not notarized, so Gatekeeper asks on first open.
+name: Build
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+concurrency:
+  group: build-${{ github.ref }}
+  # Never cancel a release run part-way.
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  dmg:
+    name: Build DMG (macos-26)
+    runs-on: macos-26
+    timeout-minutes: 120
+    permissions:
+      contents: write # gh release create
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # Fail before the long build if the tag and the app version disagree.
+      - name: Check tag matches app version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          app=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" projects/infer/Sources/Infer/Info.plist)
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$app" != "$tag" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match Info.plist version $app"
+            exit 1
+          fi
+
+      # MLX and SwiftTerm compile Metal shaders at build time.
+      - name: Download Metal Toolchain
+        run: xcodebuild -downloadComponent MetalToolchain
+
+      - name: Fetch ggml stack
+        run: make fetch-stack
+
+      - name: Fetch vendored source dependencies
+        run: make fetch-sqlitevec fetch-tree-sitter-qmd fetch-tree-sitter-python
+
+      - name: Run fast tests
+        run: make test
+
+      # Python.framework (plugin_python_tools) is not built here: `bundle`
+      # skips it when absent, and building CPython would dominate the run.
+      - name: Build DMG
+        run: make dmg
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Infer-dmg
+          path: build/Infer-*.dmg
+          if-no-files-found: error
+
+      - name: Create GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/release_notes.py "${GITHUB_REF_NAME#v}" --output release-notes.md
+          gh release create "$GITHUB_REF_NAME" build/Infer-*.dmg \
+            --verify-tag \
+            --title "Infer $GITHUB_REF_NAME" \
+            --notes-file release-notes.md
